@@ -1,0 +1,298 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <link rel="stylesheet" href="./nco.css">
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>dialogue_NCO converter</title>
+  <style>
+    body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:16px;line-height:1.5}
+    .row{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+    @media (max-width:900px){.row{grid-template-columns:1fr}}
+    textarea{width:100%;min-height:220px;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:14px}
+    button{padding:10px 14px;font-size:14px}
+    .hint{color:#555;font-size:13px;margin:.35rem 0}
+    .err{color:#b00020;white-space:pre-wrap}
+    .ok{color:#116329}
+    pre{white-space:pre-wrap;word-break:break-word;background:#111;color:#eee;padding:12px;border-radius:8px;min-height:120px}
+    .bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:10px 0}
+    .pill{display:inline-block;padding:4px 10px;border-radius:999px;background:#f2f2f2;color:#111;font-size:12px}
+    .pill.bad{background:#ffe6e6;color:#7a0013}
+    .pill.good{background:#e6ffef;color:#0b4f2c}
+    .controls{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    input[type="file"]{max-width:100%}
+    #preview{border:1px solid #ddd;border-radius:8px;padding:12px;min-height:120px}
+  </style>
+</head>
+<body>
+  <h1>dialogue_NCO converter</h1>
+
+  <p class="hint">
+    入力は <code>@話者名</code> でブロック開始。次の <code>@話者名</code> かEOFで終了。本文は改行保持。
+    ブロック末尾の空行は削除、連続空行は最大2行に圧縮。
+  </p>
+
+  <div class="bar">
+    <span class="pill" id="cfgState">speakers.json: 未読込</span>
+    <span class="pill" id="blockState">blocks: 0</span>
+  </div>
+
+  <div class="controls">
+    <label>
+      <strong>話者設定JSONを選択:</strong>
+      <input id="cfgFile" type="file" accept=".json,application/json" />
+    </label>
+    <button id="btn" disabled>変換</button>
+    <button id="btnCopy" disabled>出力をコピー</button>
+  </div>
+
+  <div id="error" class="err"></div>
+
+  <div class="row">
+    <div>
+      <h2>入力</h2>
+      <textarea id="src" spellcheck="false" placeholder="@ラングラー
+テスト、テスト、マイクチェック。
+&quot;ってところですかね。&quot;
+
+
+@オールド・ワン
+でさ～"></textarea>
+      <p class="hint">本文中の <code>:</code> / <code>「」</code> / <code>""</code> / 行頭スペースは全部そのまま通る。</p>
+    </div>
+
+    <div>
+      <h2>出力HTML（コピペ用）</h2>
+      <pre id="out"></pre>
+      <p class="hint">生成HTMLは安全のためエスケープ済み（<code>&lt;</code> とか出ても壊れない）。</p>
+    </div>
+  </div>
+
+  <h2>プレビュー（任意）</h2>
+  <p class="hint">ここは見た目確認用。</p>
+  <div id="preview"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+
+let CURRENT_CFG = null;
+let CURRENT_CFG_NAME = null;
+
+function setPill(el, text, cls){
+  el.textContent = text;
+  el.className = "pill" + (cls ? " " + cls : "");
+}
+
+function escapeHtmlAllowInline(s){
+  // まず全部エスケープ
+  let out = s
+    .replaceAll("&","&amp;")
+    .replaceAll("<","&lt;")
+    .replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;")
+    .replaceAll("'","&#39;");
+
+  // 許可タグだけ戻す
+  const allow = ["strong","em","b","i","br"];
+  for(const tag of allow){
+    const open = new RegExp(`&lt;${tag}&gt;`, "gi");
+    const close = new RegExp(`&lt;/${tag}&gt;`, "gi");
+    out = out.replace(open, `<${tag}>`);
+    out = out.replace(close, `</${tag}>`);
+  }
+
+  return out;
+}
+
+function escapeHtml(s){
+  return s
+    .replaceAll("&","&amp;")
+    .replaceAll("<","&lt;")
+    .replaceAll(">","&gt;")
+    .replaceAll('"',"&quot;")
+    .replaceAll("'","&#39;");
+}
+
+function trimTrailingBlankLines(lines){
+  let i = lines.length - 1;
+  while(i >= 0 && lines[i].trim() === "") i--;
+  return lines.slice(0, i + 1);
+}
+
+function collapseBlankRuns(lines, maxBlank=2){
+  const out = [];
+  let blankRun = 0;
+  for(const line of lines){
+    if(line.trim() === ""){
+      blankRun++;
+      if(blankRun <= maxBlank) out.push("");
+    }else{
+      blankRun = 0;
+      out.push(line);
+    }
+  }
+  return out;
+}
+
+function parseBlocks(text){
+  const rawLines = text.replaceAll("\r\n","\n").replaceAll("\r","\n").split("\n");
+  const blocks = [];
+  let current = null;
+
+  const flush = () => {
+    if(!current) return;
+    let lines = current.lines.slice();
+    lines = trimTrailingBlankLines(lines);
+    lines = collapseBlankRuns(lines, 2);
+    current.text = lines.join("\n");
+    blocks.push(current);
+    current = null;
+  };
+
+  for(const line of rawLines){
+    const m = line.match(/^@(.+)\s*$/);
+    if(m){
+      flush();
+      current = { speaker: m[1].trim(), lines: [] };
+      continue;
+    }
+    if(!current){
+      // @が来るまでの前置きは捨てる（必要なら自分で @ナレーション を入れる運用で）
+      continue;
+    }
+    current.lines.push(line);
+  }
+  flush();
+  return blocks;
+}
+
+function normalizeColor(s, fallback){
+  if(typeof s !== "string") return fallback;
+  const t = s.trim();
+  return t ? t : fallback;
+}
+
+function getStyleForSpeaker(cfg, speaker){
+  const defaults = cfg.defaults || {};
+  const speakers = cfg.speakers || {};
+  const sp = speakers[speaker] || {};
+  return Object.assign({}, defaults, sp);
+}
+
+function blockToHtml(b, style){
+  const speaker = escapeHtml(b.speaker);
+  const text = escapeHtmlAllowInline(b.text);
+
+  const vars = [
+    `--icon-bg:${normalizeColor(style.iconBg, "#6b4ae0")}`,
+    `--name:${normalizeColor(style.name, "#f2f2f2")}`,
+    `--msg-bg:${normalizeColor(style.msgBg, "rgba(255,255,255,.06)")}`,
+    `--msg-br:${normalizeColor(style.msgBr, "rgba(255,255,255,.10)")}`,
+  ].join(";");
+
+  const iconUrl = typeof style.icon === "string" ? style.icon.trim() : "";
+  const iconImg = iconUrl ? `<img src="${escapeHtml(iconUrl)}" alt="">` : "";
+
+  return `
+<div class="nco-msg" style="${vars}">
+  <div class="nco-avatar">${iconImg}</div>
+  <div class="nco-body">
+    <div class="nco-name">${speaker}</div>
+    <div class="nco-text">${text}</div>
+  </div>
+</div>`.trim();
+}
+
+function wrapLog(htmlItems){
+  return `<div class="nco-log nco-log--dark">\n${htmlItems.join("\n")}\n</div>`;
+}
+
+function showError(msg){
+  $("error").textContent = msg ? String(msg) : "";
+}
+
+function updateButtons(){
+  const ok = !!CURRENT_CFG;
+  $("btn").disabled = !ok;
+  $("btnCopy").disabled = $("out").textContent.trim().length === 0;
+}
+
+$("cfgFile").addEventListener("change", async (ev) => {
+  showError("");
+  const f = ev.target.files && ev.target.files[0];
+  if(!f){
+    CURRENT_CFG = null;
+    CURRENT_CFG_NAME = null;
+    setPill($("cfgState"), "speakers.json: 未読込", "bad");
+    updateButtons();
+    return;
+  }
+  try{
+    const text = await f.text();
+    const cfg = JSON.parse(text);
+
+    // 超ゆるいバリデーション（必要最低限）
+    if(typeof cfg !== "object" || !cfg){
+      throw new Error("JSONがオブジェクトじゃない");
+    }
+    if(cfg.speakers && typeof cfg.speakers !== "object"){
+      throw new Error("speakers の形式が変（オブジェクトを期待）");
+    }
+
+    CURRENT_CFG = cfg;
+    CURRENT_CFG_NAME = f.name;
+
+    setPill($("cfgState"), `speakers.json: ${f.name} 読込済`, "good");
+    showError("");
+    updateButtons();
+  }catch(e){
+    CURRENT_CFG = null;
+    CURRENT_CFG_NAME = null;
+    setPill($("cfgState"), "speakers.json: 読込失敗", "bad");
+    showError("JSONの読み込みに失敗:\n" + (e && e.message ? e.message : String(e)));
+    updateButtons();
+  }
+});
+
+$("btn").addEventListener("click", () => {
+  showError("");
+  if(!CURRENT_CFG){
+    showError("先に speakers.json を読み込め。");
+    return;
+  }
+
+  const blocks = parseBlocks($("src").value);
+  setPill($("blockState"), `blocks: ${blocks.length}`, blocks.length ? "good" : "");
+
+  const htmlItems = blocks.map(b => {
+    const style = getStyleForSpeaker(CURRENT_CFG, b.speaker);
+    return blockToHtml(b, style);
+  });
+
+  const outHtml = wrapLog(htmlItems);
+  $("out").textContent = outHtml;
+  $("preview").innerHTML = outHtml;
+
+  updateButtons();
+});
+
+$("btnCopy").addEventListener("click", async () => {
+  try{
+    const text = $("out").textContent;
+    await navigator.clipboard.writeText(text);
+    setPill($("blockState"), "コピー完了", "good");
+    setTimeout(() => {
+      const blocks = parseBlocks($("src").value);
+      setPill($("blockState"), `blocks: ${blocks.length}`, blocks.length ? "good" : "");
+    }, 900);
+  }catch(e){
+    showError("コピーできない（ブラウザ権限かHTTPS制約）ので、出力欄から手でコピーしてくれ。");
+  }
+});
+
+// 初期表示
+setPill($("cfgState"), "speakers.json: 未読込", "bad");
+updateButtons();
+</script>
+</body>
+</html>
