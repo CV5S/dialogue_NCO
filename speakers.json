@@ -20,6 +20,20 @@
       "name": "#f2f2f2",
       "msgBg": "rgba(230, 10, 28,.10)",
       "msgBr": "rgba(255,255,255,.10)"
+    },
+    "サンプル": {
+      "icon": "https://cdn-ak.f.st-hatena.com/images/fotolife/t/tumor1917/20260123/20260123134939.png",
+      "iconBg": "#3a3a40",
+      "name": "#f2f2f2",
+      "msgBg": "rgba(255,255,255,.10)",
+      "msgBr": "rgba(255,255,255,.10)"
+    },
+    "デミ": {
+      "icon": "https://cdn-ak.f.st-hatena.com/images/fotolife/t/tumor1917/20260127/20260127173910.png",
+      "iconBg": "#35664f",
+      "name": "#f2f2f2",
+      "msgBg": "rgba(41, 196, 80, 0.1)",
+      "msgBr": "rgba(255,255,255,.10)"
     }
   }
 }

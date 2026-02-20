@@ -92,14 +92,50 @@ function escapeHtmlAllowInline(s){
     .replaceAll('"',"&quot;")
     .replaceAll("'","&#39;");
 
-  // 許可タグだけ戻す
-  const allow = ["strong","em","b","i","br"];
-  for(const tag of allow){
-    const open = new RegExp(`&lt;${tag}&gt;`, "gi");
-    const close = new RegExp(`&lt;/${tag}&gt;`, "gi");
-    out = out.replace(open, `<${tag}>`);
-    out = out.replace(close, `</${tag}>`);
+  // まず属性なしで許可するタグだけ戻す
+  const allowSimple = ["strong","em","b","i","br"];
+  for(const tag of allowSimple){
+    out = out.replace(new RegExp(`&lt;${tag}&gt;`, "gi"), `<${tag}>`);
+    out = out.replace(new RegExp(`&lt;/${tag}&gt;`, "gi"), `</${tag}>`);
   }
+
+  // span は「style=color」だけ許可して戻す（それ以外の属性は通さない）
+  const sanitizeColorStyle = (styleEscaped) => {
+    // styleEscaped は &quot; の内側なので通常 &gt; は来ない前提
+    // まず HTMLエンティティを最低限戻す（&quot; は外側なので不要、&amp; だけ戻す）
+    const style = styleEscaped.replaceAll("&amp;", "&").trim();
+
+    // color: ... だけ抜く（複数宣言や他プロパティは捨てる）
+    // 例: "color:#ff6b6b;" / "color: rgb(255, 107, 107)"
+    const m = style.match(/(?:^|;)\s*color\s*:\s*([^;]+)\s*(?:;|$)/i);
+    if(!m) return "";
+
+    const v = m[1].trim();
+
+    // 許可する値: #RGB/#RRGGBB、rgb/rgba、hsl/hsla、CSS変数(var(--x))
+    const ok =
+      /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v) ||
+      /^rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(\s*,\s*(0|1|0?\.\d+))?\s*\)$/i.test(v) ||
+      /^hsla?\(\s*[-\d.]+\s*,\s*[-\d.]+%\s*,\s*[-\d.]+%(\s*,\s*(0|1|0?\.\d+))?\s*\)$/i.test(v) ||
+      /^var\(\s*--[-\w]+\s*\)$/i.test(v);
+
+    return ok ? `color:${v};` : "";
+  };
+
+  // <span style="..."> を復元（style内はcolorだけに削る）
+  out = out.replace(
+    /&lt;span\s+style=&quot;([\s\S]*?)&quot;\s*&gt;/gi,
+    (full, styleEscaped) => {
+      const safe = sanitizeColorStyle(styleEscaped);
+      return safe ? `<span style="${safe}">` : "<span>";
+    }
+  );
+
+  // 属性なし span も許可するならこれも（任意）
+  out = out.replace(/&lt;span&gt;/gi, "<span>");
+
+  // 閉じタグ
+  out = out.replace(/&lt;\/span&gt;/gi, "</span>");
 
   return out;
 }
